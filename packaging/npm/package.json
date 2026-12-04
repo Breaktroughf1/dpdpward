@@ -1,5 +1,5 @@
 {
-  "name": "dpdpward",
+  "name": "@breaktroughf1/dpdpward",
   "version": "0.0.0",
   "description": "Map personal data in code for India's DPDP Act: data map, ROPA, Rule 6 safeguards evidence and breach clocks (installs the signed dpdpward binary)",
   "keywords": [

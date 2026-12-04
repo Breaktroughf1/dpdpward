@@ -30,7 +30,7 @@ $ dpdpward scan --dir .
 | Channel | Command |
 |---|---|
 | Go | `go install github.com/Breaktroughf1/dpdpward/cmd/dpdpward@latest` |
-| npm | `npx dpdpward scan` |
+| npm | `npx @breaktroughf1/dpdpward scan` |
 | PyPI | `uvx dpdpward scan` or `pipx install dpdpward` |
 | Homebrew | `brew install breaktroughf1/tap/dpdpward` |
 | Container | `docker run --rm -v "$PWD:/src:ro" ghcr.io/breaktroughf1/dpdpward scan --dir /src` |
@@ -52,7 +52,7 @@ dpdpward breach --aware now                        # notification deadlines, if 
 See it work on a built-in fictional app first, with no clone and no setup:
 
 ```bash
-npx dpdpward demo                         # or: dpdpward demo --format html -o dpdpward-demo.html
+npx @breaktroughf1/dpdpward demo                         # or: dpdpward demo --format html -o dpdpward-demo.html
 ```
 
 ## Commands

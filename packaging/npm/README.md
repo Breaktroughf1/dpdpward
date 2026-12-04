@@ -3,9 +3,9 @@
 Runs [dpdpward](https://github.com/Breaktroughf1/dpdpward), which maps personal data across a codebase for India's DPDP Act, 2023: where it lives, which purpose covers it, and whether the DPDP Rules, 2025 Rule 6 safeguards are evidenced. Not legal advice.
 
 ```sh
-npx dpdpward init
-npx dpdpward scan
-npx dpdpward ropa
+npx @breaktroughf1/dpdpward init
+npx @breaktroughf1/dpdpward scan
+npx @breaktroughf1/dpdpward ropa
 ```
 
 This package contains no binary and no install scripts. On first run it downloads the dpdpward release archive for your platform from GitHub, checks it against the SHA-256 baked into this package (copied from the release's Sigstore-verified `checksums.txt` when the package was built in CI, and published with npm provenance), extracts only the `dpdpward` binary into your user cache, and re-checks the binary's hash on every run. A mismatch stops it before anything runs.
