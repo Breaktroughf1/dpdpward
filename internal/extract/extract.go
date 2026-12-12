@@ -1,8 +1,8 @@
 // Package extract finds data stores and their fields in source trees without
 // executing or importing anything: SQL DDL, Prisma, Django, SQLAlchemy,
-// TypeORM, Mongoose, Rails schema.rb, JPA/Hibernate entities and Go structs
-// with persistence tags. Parsers are deliberately tolerant line scanners; a
-// file they do not understand yields nothing rather than an error.
+// Peewee, TypeORM, Mongoose, Rails schema.rb, JPA/Hibernate entities and Go
+// structs with persistence tags. Parsers are deliberately tolerant line
+// scanners; a file they do not understand yields nothing rather than an error.
 package extract
 
 import (
@@ -106,7 +106,7 @@ func parserFor(rel string) parser {
 	case base == "schema.rb" || (ext == ".rb" && strings.Contains(rel, "db/migrate/")):
 		return Rails
 	case ext == ".py":
-		return Python
+		return func(b []byte) []model.Store { return append(Python(b), Peewee(b)...) }
 	case ext == ".ts" || ext == ".js" || ext == ".mjs" || ext == ".cjs":
 		return JS
 	case ext == ".php":
@@ -284,6 +284,10 @@ func Python(data []byte) []model.Store {
 		if m == nil || !persistedBases.MatchString(m[2]) {
 			continue
 		}
+		base := strings.TrimSpace(m[2])
+		if base == "Model" || strings.Contains(base, "peewee.Model") {
+			continue // Peewee models are handled by the Peewee extractor
+		}
 		sqlModel := strings.Contains(m[2], "SQLModel")
 		if sqlModel && !strings.Contains(m[2], "table=True") {
 			continue
@@ -319,6 +323,54 @@ func Python(data []byte) []model.Store {
 				if fm := pydanticRe.FindStringSubmatch(l); fm != nil && !strings.HasPrefix(fm[1], "_") && fm[1] != "model_config" {
 					st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: strings.TrimSpace(fm[2]), Line: j + 1})
 				}
+			}
+			if j == len(ls)-1 {
+				i = j
+			}
+		}
+		if len(st.Fields) > 0 {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// ------------------------------------------------- Python: Peewee
+
+var (
+	peeweeClassRe = regexp.MustCompile(`^class\s+(\w+)\s*\(([^)]*)\s*\)\s*:`)
+	peeweeFieldRe = regexp.MustCompile(`^\s+(\w+)\s*=\s*(?:peewee\.)?(\w+)Field\s*\(`)
+	peeweeTableRe = regexp.MustCompile(`^\s+db_table\s*=\s*["']([^"']+)["']`)
+)
+
+// Peewee parses Peewee ORM models: classes subclassing `Model` or
+// `peewee.Model`, with fields declared as peewee field instances and an
+// optional `Meta.db_table` for the table name.
+func Peewee(data []byte) []model.Store {
+	ls := lines(data)
+	var out []model.Store
+	for i := 0; i < len(ls); i++ {
+		m := peeweeClassRe.FindStringSubmatch(ls[i])
+		if m == nil {
+			continue
+		}
+		base := strings.TrimSpace(m[2])
+		if base != "Model" && !strings.Contains(base, "peewee.Model") {
+			continue
+		}
+		st := model.Store{Name: m[1], Kind: "peewee-model", Line: i + 1}
+		for j := i + 1; j < len(ls); j++ {
+			l := ls[j]
+			if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+				i = j - 1
+				break
+			}
+			if tm := peeweeTableRe.FindStringSubmatch(l); tm != nil {
+				st.Name = tm[1]
+				continue
+			}
+			if fm := peeweeFieldRe.FindStringSubmatch(l); fm != nil {
+				st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: fm[2], Line: j + 1})
 			}
 			if j == len(ls)-1 {
 				i = j

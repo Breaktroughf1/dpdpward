@@ -90,6 +90,39 @@ class Account(Base):
 	}
 }
 
+func TestPeewee(t *testing.T) {
+	src := `import peewee
+
+db = peewee.SqliteDatabase("app.db")
+
+
+class Person(peewee.Model):
+    full_name = peewee.CharField(max_length=100)
+    email = peewee.TextField()
+    aadhaar_number = peewee.CharField(max_length=12)
+    pan_number = peewee.CharField(max_length=10)
+    dob = peewee.DateField()
+
+    class Meta:
+        database = db
+        db_table = "people"
+
+
+class Helper:
+    x = 1
+
+class Employee(Model):
+    employee_id = peewee.CharField(primary_key=True)
+    upi_id = peewee.CharField()
+`
+	got := Peewee([]byte(src))
+	one(t, got, "people", "full_name,email,aadhaar_number,pan_number,dob")
+	one(t, got, "Employee", "employee_id,upi_id")
+	if len(got) != 2 {
+		t.Errorf("expected exactly two stores, got %+v", got)
+	}
+}
+
 func TestJSTypeORMAndMongoose(t *testing.T) {
 	src := `@Entity("students")
 export class Student {
@@ -170,10 +203,40 @@ func TestWalk(t *testing.T) {
 	}
 }
 
+func TestPeeweeWalkFixtures(t *testing.T) {
+	res, err := Walk("testdata/peewee", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peewee []model.Store
+	for _, s := range res.Stores {
+		if s.Kind == "peewee-model" {
+			peewee = append(peewee, s)
+		}
+	}
+	if len(peewee) != 1 {
+		t.Fatalf("expected exactly one peewee-model store from the fixtures, got %+v", res.Stores)
+	}
+	s := peewee[0]
+	if s.Name != "people" || s.File != "people.py" || s.Line != 6 {
+		t.Fatalf("unexpected peewee store: %+v", s)
+	}
+	want := "full_name,email,aadhaar_number,pan_number,dob"
+	if f := fields(s); f != want {
+		t.Errorf("people fields = %s, want %s", f, want)
+	}
+	// The Django model in the negative fixture must not be claimed by Peewee.
+	for _, s := range res.Stores {
+		if s.File == "not_peewee.py" && s.Kind == "peewee-model" {
+			t.Errorf("not_peewee.py must not yield a peewee-model store: %+v", s)
+		}
+	}
+}
+
 func FuzzParsers(f *testing.F) {
 	f.Add([]byte("CREATE TABLE x (a int,\n b text);\nmodel M {\n a String\n}\n"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		for _, p := range []parser{SQL, Prisma, Python, JS, Rails, JPA, Go, Laravel, EFCore} {
+		for _, p := range []parser{SQL, Prisma, Python, Peewee, JS, Rails, JPA, Go, Laravel, EFCore} {
 			_ = p(b)
 		}
 	})
