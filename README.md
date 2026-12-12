@@ -8,7 +8,7 @@
 
 The DPDP Act, 2023 and the DPDP Rules, 2025 are fully in force from **13 May 2027**: notice, consent, erasure, Rule 6 security safeguards and Rule 7 breach intimation. The first question any of these raises is *where is the personal data, and why do we hold it?* dpdpward answers it from the code you already have:
 
-- **Data map:** finds personal data fields across SQL DDL, Prisma, Django, SQLAlchemy, Laravel, Rails, TypeORM, Sequelize, Drizzle, Mongoose, JPA/Hibernate, EF Core (C#) and Go structs. It has an Indian focus: Aadhaar, PAN, UPI, ABHA, GSTIN, IFSC, voter ID, plus children's-data indicators.
+- **Data map:** finds personal data fields across SQL DDL, Prisma, Django, SQLAlchemy, Peewee, Laravel, Rails, TypeORM, Sequelize, Drizzle, Mongoose, JPA/Hibernate, EF Core (C#) and Go structs. It has an Indian focus: Aadhaar, PAN, UPI, ABHA, GSTIN, IFSC, voter ID, plus children's-data indicators.
 - **Record of Processing Activities (ROPA):** joins that map with the purposes, lawful basis, retention and processors you declare in `dpdpward.yaml`.
 - **Rule 6 safeguards evidence:** reads Terraform for encryption at rest, public exposure, audit logging, backups and one-year log retention, and combines it with your attested evidence into a machine-checkable record.
 - **Breach clocks:** prints the CERT-In 6-hour and Rule 7 72-hour deadlines from the moment you became aware, scoped to the data your code holds.

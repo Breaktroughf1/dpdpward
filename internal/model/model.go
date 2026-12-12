@@ -5,11 +5,21 @@ package model
 // Store is a place where records are kept: a SQL table, an ORM model, a
 // document schema or a struct persisted to a database.
 type Store struct {
-	Name   string  `json:"name"`   // table or model name
-	Kind   string  `json:"kind"`   // sql-table, prisma-model, django-model, ...
-	File   string  `json:"file"`   // path relative to the scan root
-	Line   int     `json:"line"`   // line of the declaration
-	Fields []Field `json:"fields"` // columns or attributes
+	Name   string  `json:"name"`            // table or model name
+	Model  string  `json:"model,omitempty"` // ORM class the store was declared as, when Name is an override
+	Kind   string  `json:"kind"`            // sql-table, prisma-model, django-model, ...
+	File   string  `json:"file"`            // path relative to the scan root
+	Line   int     `json:"line"`            // line of the declaration
+	Fields []Field `json:"fields"`          // columns or attributes
+}
+
+// Context returns the name to use when judging what a store holds: the ORM
+// class when the physical table name is an opaque override, otherwise Name.
+func (s Store) Context() string {
+	if s.Model != "" {
+		return s.Model
+	}
+	return s.Name
 }
 
 // Field is one column or attribute of a store.

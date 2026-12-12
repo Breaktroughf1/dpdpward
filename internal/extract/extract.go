@@ -1,8 +1,8 @@
 // Package extract finds data stores and their fields in source trees without
 // executing or importing anything: SQL DDL, Prisma, Django, SQLAlchemy,
-// TypeORM, Mongoose, Rails schema.rb, JPA/Hibernate entities and Go structs
-// with persistence tags. Parsers are deliberately tolerant line scanners; a
-// file they do not understand yields nothing rather than an error.
+// Peewee, TypeORM, Mongoose, Rails schema.rb, JPA/Hibernate entities and Go
+// structs with persistence tags. Parsers are deliberately tolerant line
+// scanners; a file they do not understand yields nothing rather than an error.
 package extract
 
 import (
@@ -106,7 +106,7 @@ func parserFor(rel string) parser {
 	case base == "schema.rb" || (ext == ".rb" && strings.Contains(rel, "db/migrate/")):
 		return Rails
 	case ext == ".py":
-		return Python
+		return func(b []byte) []model.Store { return append(Python(b), Peewee(b)...) }
 	case ext == ".ts" || ext == ".js" || ext == ".mjs" || ext == ".cjs":
 		return JS
 	case ext == ".php":
@@ -278,10 +278,17 @@ var (
 // tables (classes whose bases look persisted).
 func Python(data []byte) []model.Store {
 	ls := lines(data)
+	peeweeClasses := peeweeClassLines(ls)
 	var out []model.Store
 	for i := 0; i < len(ls); i++ {
 		m := pyClassRe.FindStringSubmatch(ls[i])
-		if m == nil || !persistedBases.MatchString(m[2]) {
+		if m == nil {
+			continue
+		}
+		if peeweeClasses[i] {
+			continue // Peewee models are handled by the Peewee extractor
+		}
+		if !persistedBases.MatchString(m[2]) {
 			continue
 		}
 		sqlModel := strings.Contains(m[2], "SQLModel")
@@ -323,6 +330,371 @@ func Python(data []byte) []model.Store {
 			if j == len(ls)-1 {
 				i = j
 			}
+		}
+		if len(st.Fields) > 0 {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// ------------------------------------------------- Python: Peewee
+
+var (
+	peeweeClassRe          = regexp.MustCompile(`^class\s+(\w+)\s*\(([^)]*)\s*\)\s*:`)
+	peeweeFieldRe          = regexp.MustCompile(`^\s+(\w+)\s*=\s*(?:peewee\.)?(\w+)Field\s*\(`)
+	peeweeQualifiedFieldRe = regexp.MustCompile(`^\s+\w+\s*=\s*peewee\.\w+Field\s*\(`)
+	djangoQualifiedFieldRe = regexp.MustCompile(`^\s+\w+\s*=\s*models\.(\w+Field|ForeignKey|OneToOneField|ManyToManyField)\s*\(`)
+	peeweeModelImportRe    = regexp.MustCompile(`^from\s+peewee\b.*\bimport\b.*(?:\bModel\b|\*)`)
+	otherModelImportRe     = regexp.MustCompile(`^from\s+(?:django|sqlalchemy|flask_sqlalchemy|sqlmodel)\b.*\bimport\b.*(?:\bModel\b|\*)`)
+	peeweeTableRe          = regexp.MustCompile(`^\s+(?:db_table|table_name)\s*=\s*["']([^"']+)["']`)
+	peeweeMetaRe           = regexp.MustCompile(`^\s*class\s+Meta\b`)
+	pyCommentRe            = regexp.MustCompile(`^\s*#`)
+	pyScopeRe              = regexp.MustCompile(`^\s*(?:(?:async\s+)?def|class)\s+\w+`)
+)
+
+// isPythonComment reports whether a line holds only a comment, which carries
+// no indentation meaning for the class body.
+func isPythonComment(l string) bool { return pyCommentRe.MatchString(l) }
+
+// indentWidth returns the visual width of a line's leading whitespace so
+// nested blocks (methods, Meta) can be told apart from the class body.
+func indentWidth(l string) int {
+	n := 0
+	for _, r := range l {
+		switch r {
+		case ' ':
+			n++
+		case '\t':
+			n += 4
+		default:
+			return n
+		}
+	}
+	return n
+}
+
+// pythonCodePart returns s up to the first comment marker outside any
+// string literal, so brackets and line continuations inside comments do
+// not affect header tracking.
+func pythonCodePart(s string) string {
+	rs := []rune(s)
+	var quote rune
+	quoteLen := 0
+	escaped := false
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if quote != 0 {
+			if quoteLen == 3 {
+				if r == quote && i+2 < len(rs) && rs[i+1] == quote && rs[i+2] == quote {
+					quote, quoteLen = 0, 0
+					i += 2
+				}
+				continue
+			}
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote, quoteLen = 0, 0
+			}
+			continue
+		}
+		switch r {
+		case '#':
+			return string(rs[:i])
+		case '\'', '"':
+			if i+2 < len(rs) && rs[i+1] == r && rs[i+2] == r {
+				quote, quoteLen = r, 3
+				i += 2
+			} else {
+				quote, quoteLen = r, 1
+			}
+		}
+	}
+	return s
+}
+
+// bracketDelta is the net opening-bracket count of a Python line outside
+// strings and comments. A def/class header with a positive delta (or a
+// trailing backslash) continues on the next line, possibly at an
+// indentation that would otherwise look like a dedent out of the scope.
+func bracketDelta(s string) int {
+	rs := []rune(pythonCodePart(s))
+	depth := 0
+	var quote rune
+	quoteLen := 0
+	escaped := false
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if quote != 0 {
+			if quoteLen == 3 {
+				if r == quote && i+2 < len(rs) && rs[i+1] == quote && rs[i+2] == quote {
+					quote, quoteLen = 0, 0
+					i += 2
+				}
+				continue
+			}
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote, quoteLen = 0, 0
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			if i+2 < len(rs) && rs[i+1] == r && rs[i+2] == r {
+				quote, quoteLen = r, 3
+				i += 2
+			} else {
+				quote, quoteLen = r, 1
+			}
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		}
+	}
+	return depth
+}
+
+// hasLineContinuation reports whether the code part of a line ends with a
+// backslash line continuation.
+func hasLineContinuation(s string) bool {
+	return strings.HasSuffix(strings.TrimSpace(pythonCodePart(s)), `\`)
+}
+
+// peeweeClassLines returns the line indexes of class declarations that the
+// Peewee extractor owns. A bare `Model` base is ambiguous (Peewee, Django and
+// SQLAlchemy can all be imported that way), so ownership is decided from the
+// class body and imports: `peewee.Model` and subclasses of a local Peewee
+// base (e.g. a shared `BaseModel`) are always Peewee, a bare `Model` with
+// Peewee fields is Peewee, and a bare `Model` with `Column(...)` or
+// `models.*Field(...)` fields stays with the Django/SQLAlchemy extractor so
+// its inventory is preserved instead of vanishing.
+func peeweeClassLines(ls []string) map[int]bool {
+	out := map[int]bool{}
+	known := map[string]bool{}
+	peeweeImport, otherImport := modelImports(ls)
+	for i, l := range ls {
+		m := pyClassRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		if isPeeweeClass(m[2], ls, i, known, peeweeImport, otherImport) {
+			out[i] = true
+			known[m[1]] = true
+		}
+	}
+	return out
+}
+
+func modelImports(ls []string) (peewee, other bool) {
+	for _, l := range ls {
+		if peeweeModelImportRe.MatchString(l) {
+			peewee = true
+		}
+		if otherModelImportRe.MatchString(l) {
+			other = true
+		}
+	}
+	return peewee, other
+}
+
+func isPeeweeClass(bases string, ls []string, start int, known map[string]bool, peeweeImport, otherImport bool) bool {
+	var tokens []string
+	for _, t := range strings.Split(bases, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			tokens = append(tokens, t)
+		}
+	}
+	for _, t := range tokens {
+		if t == "peewee.Model" || strings.Contains(t, "peewee.Model") || known[t] {
+			return true
+		}
+	}
+	for _, t := range tokens {
+		switch t {
+		case "models.Model", "db.Model", "SQLModel", "Document", "DeclarativeBase", "Base":
+			return false
+		}
+		if strings.Contains(t, "SQLModel") {
+			return false
+		}
+	}
+	hasPeewee, hasQualifiedPeewee, hasOther := classBodyFields(ls, start)
+	for _, t := range tokens {
+		if t == "Model" {
+			if hasOther {
+				return false
+			}
+			if hasQualifiedPeewee {
+				return true
+			}
+			if peeweeImport && !otherImport {
+				return true
+			}
+			if otherImport && !peeweeImport {
+				return false
+			}
+			return hasPeewee
+		}
+	}
+	// Subclass of a base defined elsewhere (or a fieldless bare-Model base
+	// that could not be classified above): qualified peewee fields are
+	// unambiguous evidence of Peewee ownership.
+	return hasQualifiedPeewee && !hasOther
+}
+
+func classBodyFields(ls []string, start int) (peewee, qualifiedPeewee, other bool) {
+	for j := range classScope(ls, start) {
+		l := ls[j]
+		if peeweeFieldRe.MatchString(l) {
+			peewee = true
+		}
+		if peeweeQualifiedFieldRe.MatchString(l) {
+			qualifiedPeewee = true
+		}
+		if saColumnRe.MatchString(l) || djangoQualifiedFieldRe.MatchString(l) {
+			other = true
+		}
+	}
+	return peewee, qualifiedPeewee, other
+}
+
+// classScope returns the line indexes that bind names in the class scope of
+// the Python class starting at line start: the class body and blocks nested
+// in it (if/try/for/with), but not methods, nested classes or Meta bodies,
+// whose assignments are locals rather than model fields.
+func classScope(ls []string, start int) map[int]bool {
+	scope, _, _ := classScopeInfo(ls, start)
+	return scope
+}
+
+// classScopeInfo is classScope plus the table overrides declared directly
+// in a class-scope Meta body (keyed by line) and the first line after the
+// class body. Meta is recognised at the same class-scope positions as
+// fields, including inside class-level if/try/for/with blocks, but not
+// inside methods or unrelated nested classes. A multiline def/class
+// header (unclosed brackets or a trailing backslash) is tracked as a
+// continuation before any dedent is treated as ending a local scope, so
+// the closing `):` line cannot leak the following method body into the
+// class scope, while fields after the method are still collected.
+func classScopeInfo(ls []string, start int) (scope map[int]bool, metaTables map[int]string, end int) {
+	scope = map[int]bool{}
+	metaTables = map[int]string{}
+	metaIndent := -1
+	metaBodyIndent := -1
+	localIndent := -1
+	inHeader := false
+	headerDepth := 0
+	startHeader := func(l string) {
+		if !pyScopeRe.MatchString(l) {
+			return
+		}
+		if d := bracketDelta(l); d > 0 {
+			inHeader, headerDepth = true, d
+		} else if hasLineContinuation(l) {
+			inHeader, headerDepth = true, d
+		}
+	}
+	end = len(ls)
+	for j := start + 1; j < len(ls); j++ {
+		l := ls[j]
+		if strings.TrimSpace(l) == "" || isPythonComment(l) {
+			continue
+		}
+		if inHeader {
+			headerDepth += bracketDelta(l)
+			if headerDepth <= 0 && !hasLineContinuation(l) {
+				inHeader, headerDepth = false, 0
+			}
+			continue
+		}
+		ind := indentWidth(l)
+		if ind == 0 {
+			end = j
+			break
+		}
+		if metaIndent >= 0 {
+			if ind <= metaIndent {
+				metaIndent, metaBodyIndent = -1, -1 // dedented out of Meta
+			} else {
+				if metaBodyIndent < 0 {
+					metaBodyIndent = ind
+				}
+				if ind == metaBodyIndent {
+					if tm := peeweeTableRe.FindStringSubmatch(l); tm != nil {
+						metaTables[j] = tm[1]
+					}
+				}
+				startHeader(l)
+				continue
+			}
+		}
+		if localIndent >= 0 {
+			if ind <= localIndent {
+				localIndent = -1 // dedented back to the enclosing class-scope block
+			} else {
+				startHeader(l)
+				continue
+			}
+		}
+		if peeweeMetaRe.MatchString(l) {
+			metaIndent, metaBodyIndent = ind, -1
+			startHeader(l)
+			continue
+		}
+		if pyScopeRe.MatchString(l) {
+			localIndent = ind
+			startHeader(l)
+			continue
+		}
+		scope[j] = true
+	}
+	return scope, metaTables, end
+}
+
+// Peewee parses Peewee ORM models: classes subclassing `peewee.Model`, a
+// bare `Model` imported from Peewee, or a local Peewee base class, with
+// fields declared as peewee field instances and an optional
+// `Meta.table_name` (or legacy `Meta.db_table`) for the table name.
+func Peewee(data []byte) []model.Store {
+	ls := lines(data)
+	peeweeClasses := peeweeClassLines(ls)
+	var out []model.Store
+	for i := 0; i < len(ls); i++ {
+		m := peeweeClassRe.FindStringSubmatch(ls[i])
+		if m == nil || !peeweeClasses[i] {
+			continue
+		}
+		st := model.Store{Name: m[1], Kind: "peewee-model", Line: i + 1}
+		scope, metaTables, end := classScopeInfo(ls, i)
+		for j := i + 1; j < end; j++ {
+			if name, ok := metaTables[j]; ok {
+				st.Name = name
+			}
+			if scope[j] {
+				if fm := peeweeFieldRe.FindStringSubmatch(ls[j]); fm != nil {
+					st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: fm[2], Line: j + 1})
+				}
+			}
+		}
+		i = end - 1
+		if st.Name != m[1] {
+			st.Model = m[1]
 		}
 		if len(st.Fields) > 0 {
 			out = append(out, st)
