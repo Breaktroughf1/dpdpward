@@ -318,6 +318,181 @@ class Person(peewee.Model):
 	}
 }
 
+func TestPeeweeMultilineMethodHeaderStaysLocal(t *testing.T) {
+	// A closing `):` may dedent to the def line; the method body that
+	// follows is still a local scope, and class fields after it count.
+	src := `import peewee
+
+class Person(peewee.Model):
+    email = peewee.TextField()
+
+    def export(
+        self,
+    ):
+        password = peewee.TextField()
+
+    async def fetch(
+        self,
+    ):
+        secret = peewee.TextField()
+
+    nickname = peewee.CharField()
+
+    class Meta:
+        table_name = "people"
+`
+	got := Peewee([]byte(src))
+	one(t, got, "people", "email,nickname")
+	if len(got) != 1 {
+		t.Errorf("multiline method headers must not leak locals: %+v", got)
+	}
+
+	// The same applies inside a class-level conditional, and a nested
+	// class with a multiline header is a local scope too.
+	src2 := `import peewee
+
+class Person(peewee.Model):
+    if True:
+        email = peewee.TextField()
+
+        def helper(
+            self,
+        ):
+            password = peewee.TextField()
+
+        nickname = peewee.CharField()
+
+        class Inner(
+        ):
+            secret = peewee.TextField()
+
+        bio = peewee.TextField()
+`
+	got = Peewee([]byte(src2))
+	one(t, got, "Person", "email,nickname,bio")
+	if len(got) != 1 {
+		t.Errorf("multiline headers in conditionals must not leak locals: %+v", got)
+	}
+}
+
+func TestPeeweeMetaInsideClassConditional(t *testing.T) {
+	// Meta in a class-level control-flow block renames the store, just
+	// like a direct Meta; Meta inside a method or nested class does not.
+	src := `import peewee
+
+class Person(peewee.Model):
+    if True:
+        email = peewee.TextField()
+        class Meta:
+            table_name = "people"
+    bio = peewee.TextField()
+`
+	got := Peewee([]byte(src))
+	one(t, got, "people", "email,bio")
+	if len(got) != 1 || got[0].Model != "Person" {
+		t.Fatalf("conditional Meta must rename the store and keep the model: %+v", got)
+	}
+
+	neg := `import peewee
+
+class Person(peewee.Model):
+    email = peewee.TextField()
+    if True:
+        def helper(self):
+            class Meta:
+                table_name = "wrong"
+        nickname = peewee.CharField()
+        class Inner:
+            class Meta:
+                table_name = "innerwrong"
+            secret = peewee.TextField()
+        bio = peewee.TextField()
+`
+	got = Peewee([]byte(neg))
+	one(t, got, "Person", "email,nickname,bio")
+	if len(got) != 1 {
+		t.Errorf("Meta inside methods/nested classes must not rename the store: %+v", got)
+	}
+
+	// A multiline method inside Meta must not rename the store either,
+	// while a direct Meta assignment after it still does.
+	meta := `import peewee
+
+class Person(peewee.Model):
+    email = peewee.TextField()
+
+    class Meta:
+        def helper(
+            self,
+        ):
+            table_name = "wrong"
+        table_name = "people"
+`
+	got = Peewee([]byte(meta))
+	one(t, got, "people", "email")
+	if len(got) != 1 {
+		t.Errorf("multiline method inside Meta must not rename the store: %+v", got)
+	}
+}
+
+func TestPeeweeHeaderContinuationVariants(t *testing.T) {
+	// Backslash continuations, comments/brackets inside strings, a
+	// nested multiline function and a header closing at column zero all
+	// stay inside the enclosing local scope until the header completes.
+	src := `import peewee
+
+class Person(peewee.Model):
+    email = peewee.TextField()
+
+    def export(self, \
+               note=")"):
+        password = peewee.TextField()
+
+    def plain(  # comment (
+        self,
+    ):
+        secret = peewee.TextField()
+
+    def outer(self):
+        def inner(
+            x,
+        ):
+            nested = peewee.TextField()
+        also_local = peewee.TextField()
+
+    def at_zero(
+self,
+):
+        zero_local = peewee.TextField()
+
+    nickname = peewee.CharField()
+`
+	got := Peewee([]byte(src))
+	one(t, got, "Person", "email,nickname")
+	if len(got) != 1 {
+		t.Errorf("header continuation variants must not leak locals: %+v", got)
+	}
+
+	// Meta nested through more than one class-level block still renames.
+	src2 := `import peewee
+
+class Person(peewee.Model):
+    email = peewee.TextField()
+    try:
+        if True:
+            nickname = peewee.CharField()
+            class Meta:
+                table_name = "people"
+    except Exception:
+        bio = peewee.TextField()
+`
+	got = Peewee([]byte(src2))
+	one(t, got, "people", "email,nickname,bio")
+	if len(got) != 1 {
+		t.Errorf("Meta in nested class-level blocks must rename the store: %+v", got)
+	}
+}
+
 func TestDjangoWildcardImportStaysWithPython(t *testing.T) {
 	src := "from django.db.models import *\n\nclass Patient(Model):\n    email = CharField(max_length=100)\n    patient = ForeignKey('self', on_delete=CASCADE)\n\n    class Meta:\n        db_table = \"patients\"\n"
 	one(t, Python([]byte(src)), "patients", "email,patient")

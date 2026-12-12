@@ -374,6 +374,108 @@ func indentWidth(l string) int {
 	return n
 }
 
+// pythonCodePart returns s up to the first comment marker outside any
+// string literal, so brackets and line continuations inside comments do
+// not affect header tracking.
+func pythonCodePart(s string) string {
+	rs := []rune(s)
+	var quote rune
+	quoteLen := 0
+	escaped := false
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if quote != 0 {
+			if quoteLen == 3 {
+				if r == quote && i+2 < len(rs) && rs[i+1] == quote && rs[i+2] == quote {
+					quote, quoteLen = 0, 0
+					i += 2
+				}
+				continue
+			}
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote, quoteLen = 0, 0
+			}
+			continue
+		}
+		switch r {
+		case '#':
+			return string(rs[:i])
+		case '\'', '"':
+			if i+2 < len(rs) && rs[i+1] == r && rs[i+2] == r {
+				quote, quoteLen = r, 3
+				i += 2
+			} else {
+				quote, quoteLen = r, 1
+			}
+		}
+	}
+	return s
+}
+
+// bracketDelta is the net opening-bracket count of a Python line outside
+// strings and comments. A def/class header with a positive delta (or a
+// trailing backslash) continues on the next line, possibly at an
+// indentation that would otherwise look like a dedent out of the scope.
+func bracketDelta(s string) int {
+	rs := []rune(pythonCodePart(s))
+	depth := 0
+	var quote rune
+	quoteLen := 0
+	escaped := false
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if quote != 0 {
+			if quoteLen == 3 {
+				if r == quote && i+2 < len(rs) && rs[i+1] == quote && rs[i+2] == quote {
+					quote, quoteLen = 0, 0
+					i += 2
+				}
+				continue
+			}
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote, quoteLen = 0, 0
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			if i+2 < len(rs) && rs[i+1] == r && rs[i+2] == r {
+				quote, quoteLen = r, 3
+				i += 2
+			} else {
+				quote, quoteLen = r, 1
+			}
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		}
+	}
+	return depth
+}
+
+// hasLineContinuation reports whether the code part of a line ends with a
+// backslash line continuation.
+func hasLineContinuation(s string) bool {
+	return strings.HasSuffix(strings.TrimSpace(pythonCodePart(s)), `\`)
+}
+
 // peeweeClassLines returns the line indexes of class declarations that the
 // Peewee extractor owns. A bare `Model` base is ambiguous (Peewee, Django and
 // SQLAlchemy can all be imported that way), so ownership is decided from the
@@ -477,46 +579,92 @@ func classBodyFields(ls []string, start int) (peewee, qualifiedPeewee, other boo
 // in it (if/try/for/with), but not methods, nested classes or Meta bodies,
 // whose assignments are locals rather than model fields.
 func classScope(ls []string, start int) map[int]bool {
-	out := map[int]bool{}
-	bodyIndent := -1
+	scope, _, _ := classScopeInfo(ls, start)
+	return scope
+}
+
+// classScopeInfo is classScope plus the table overrides declared directly
+// in a class-scope Meta body (keyed by line) and the first line after the
+// class body. Meta is recognised at the same class-scope positions as
+// fields, including inside class-level if/try/for/with blocks, but not
+// inside methods or unrelated nested classes. A multiline def/class
+// header (unclosed brackets or a trailing backslash) is tracked as a
+// continuation before any dedent is treated as ending a local scope, so
+// the closing `):` line cannot leak the following method body into the
+// class scope, while fields after the method are still collected.
+func classScopeInfo(ls []string, start int) (scope map[int]bool, metaTables map[int]string, end int) {
+	scope = map[int]bool{}
+	metaTables = map[int]string{}
 	metaIndent := -1
+	metaBodyIndent := -1
 	localIndent := -1
+	inHeader := false
+	headerDepth := 0
+	startHeader := func(l string) {
+		if !pyScopeRe.MatchString(l) {
+			return
+		}
+		if d := bracketDelta(l); d > 0 {
+			inHeader, headerDepth = true, d
+		} else if hasLineContinuation(l) {
+			inHeader, headerDepth = true, d
+		}
+	}
+	end = len(ls)
 	for j := start + 1; j < len(ls); j++ {
 		l := ls[j]
-		if strings.TrimSpace(l) != "" && indentWidth(l) == 0 {
-			break
-		}
 		if strings.TrimSpace(l) == "" || isPythonComment(l) {
 			continue
 		}
-		ind := indentWidth(l)
-		if bodyIndent < 0 {
-			bodyIndent = ind
-		}
-		if ind <= bodyIndent {
-			localIndent = -1
-			if peeweeMetaRe.MatchString(l) {
-				metaIndent = ind
-			} else {
-				metaIndent = -1
+		if inHeader {
+			headerDepth += bracketDelta(l)
+			if headerDepth <= 0 && !hasLineContinuation(l) {
+				inHeader, headerDepth = false, 0
 			}
-		} else if metaIndent >= 0 {
 			continue
-		} else if localIndent >= 0 && ind <= localIndent {
-			localIndent = -1 // dedented back to the enclosing class-scope block
+		}
+		ind := indentWidth(l)
+		if ind == 0 {
+			end = j
+			break
 		}
 		if metaIndent >= 0 {
+			if ind <= metaIndent {
+				metaIndent, metaBodyIndent = -1, -1 // dedented out of Meta
+			} else {
+				if metaBodyIndent < 0 {
+					metaBodyIndent = ind
+				}
+				if ind == metaBodyIndent {
+					if tm := peeweeTableRe.FindStringSubmatch(l); tm != nil {
+						metaTables[j] = tm[1]
+					}
+				}
+				startHeader(l)
+				continue
+			}
+		}
+		if localIndent >= 0 {
+			if ind <= localIndent {
+				localIndent = -1 // dedented back to the enclosing class-scope block
+			} else {
+				startHeader(l)
+				continue
+			}
+		}
+		if peeweeMetaRe.MatchString(l) {
+			metaIndent, metaBodyIndent = ind, -1
+			startHeader(l)
 			continue
 		}
-		if localIndent < 0 && pyScopeRe.MatchString(l) {
+		if pyScopeRe.MatchString(l) {
 			localIndent = ind
+			startHeader(l)
 			continue
 		}
-		if localIndent < 0 {
-			out[j] = true
-		}
+		scope[j] = true
 	}
-	return out
+	return scope, metaTables, end
 }
 
 // Peewee parses Peewee ORM models: classes subclassing `peewee.Model`, a
@@ -533,56 +681,18 @@ func Peewee(data []byte) []model.Store {
 			continue
 		}
 		st := model.Store{Name: m[1], Kind: "peewee-model", Line: i + 1}
-		scope := classScope(ls, i)
-		bodyIndent := -1
-		metaIndent := -1
-		metaBodyIndent := -1
-		for j := i + 1; j < len(ls); j++ {
-			l := ls[j]
-			if strings.TrimSpace(l) != "" && indentWidth(l) == 0 {
-				i = j - 1
-				break
-			}
-			if strings.TrimSpace(l) == "" || isPythonComment(l) {
-				if j == len(ls)-1 {
-					i = j
-				}
-				continue
-			}
-			ind := indentWidth(l)
-			if bodyIndent < 0 {
-				bodyIndent = ind
-			}
-			if ind <= bodyIndent {
-				// A model-level statement: only `class Meta` opens the
-				// metadata block, and anything else closes it.
-				if peeweeMetaRe.MatchString(l) {
-					metaIndent = ind
-					metaBodyIndent = -1
-				} else {
-					metaIndent = -1
-				}
-			} else if metaIndent >= 0 {
-				// Only assignments directly in the Meta class body count: a
-				// nested method or class must not rename the store.
-				if metaBodyIndent < 0 {
-					metaBodyIndent = ind
-				}
-				if ind == metaBodyIndent {
-					if tm := peeweeTableRe.FindStringSubmatch(l); tm != nil {
-						st.Name = tm[1]
-					}
-				}
+		scope, metaTables, end := classScopeInfo(ls, i)
+		for j := i + 1; j < end; j++ {
+			if name, ok := metaTables[j]; ok {
+				st.Name = name
 			}
 			if scope[j] {
-				if fm := peeweeFieldRe.FindStringSubmatch(l); fm != nil {
+				if fm := peeweeFieldRe.FindStringSubmatch(ls[j]); fm != nil {
 					st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: fm[2], Line: j + 1})
 				}
 			}
-			if j == len(ls)-1 {
-				i = j
-			}
 		}
+		i = end - 1
 		if st.Name != m[1] {
 			st.Model = m[1]
 		}

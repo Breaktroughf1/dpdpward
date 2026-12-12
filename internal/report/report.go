@@ -51,6 +51,43 @@ func esc(s string) string {
 	return strings.NewReplacer("|", "\\|", "*", "\\*", "_", "\\_").Replace(s)
 }
 
+// mdCode renders s as a Markdown code span. Scanned names are untrusted:
+// a backtick in one would otherwise close a fixed-width span and let the
+// rest of the name be parsed as Markdown (including links). The fence is
+// therefore longer than any backtick run in s, with padding when s begins
+// or ends with a backtick (or both ends have a space a renderer would
+// strip), and line breaks are folded to spaces so the value cannot break
+// out of its heading, list item or table row.
+func mdCode(s string) string { return mdCodeSpan(s, false) }
+
+// mdTableCode is mdCode for a table cell, where a pipe must additionally
+// be escaped on GitHub-flavoured Markdown even inside a code span.
+func mdTableCode(s string) string { return mdCodeSpan(s, true) }
+
+func mdCodeSpan(s string, table bool) string {
+	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
+	if table {
+		s = strings.ReplaceAll(s, "|", `\|`)
+	}
+	maxRun, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			if run > maxRun {
+				maxRun = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", maxRun+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") ||
+		(strings.HasPrefix(s, " ") && strings.HasSuffix(s, " ") && strings.TrimSpace(s) != "") {
+		return fence + " " + s + " " + fence
+	}
+	return fence + s + fence
+}
+
 // Markdown writes the full scan report.
 func Markdown(w io.Writer, r analysis.Result) {
 	title := "dpdpward report"
@@ -105,17 +142,17 @@ func Markdown(w io.Writer, r analysis.Result) {
 	}
 	for _, k := range order {
 		first := r.Elements[group[k][0]]
-		fmt.Fprintf(w, "### `%s` (%s, `%s:%d`)\n\n| Field | Category | Sensitivity | Line |\n|---|---|---|---|\n", first.Store, first.StoreKind, first.File, storeLine(r, first.Store, first.File))
+		fmt.Fprintf(w, "### %s (%s, %s)\n\n| Field | Category | Sensitivity | Line |\n|---|---|---|---|\n", mdCode(first.Store), first.StoreKind, mdCode(fmt.Sprintf("%s:%d", first.File, storeLine(r, first.Store, first.File))))
 		for _, i := range group[k] {
 			e := r.Elements[i]
-			fmt.Fprintf(w, "| `%s` | %s | %s | %d |\n", e.Field, e.Label, e.Sensitivity, e.Line)
+			fmt.Fprintf(w, "| %s | %s | %s | %d |\n", mdTableCode(e.Field), e.Label, e.Sensitivity, e.Line)
 		}
 		fmt.Fprintln(w)
 	}
 	if len(r.Values) > 0 {
 		fmt.Fprint(w, "## Identifier values found in files\n\n| File | Line | Kind | Value (redacted) |\n|---|---|---|---|\n")
 		for _, v := range r.Values {
-			fmt.Fprintf(w, "| `%s` | %d | %s | `%s` |\n", v.File, v.Line, v.Kind, v.Redacted)
+			fmt.Fprintf(w, "| %s | %d | %s | %s |\n", mdTableCode(v.File), v.Line, v.Kind, mdTableCode(v.Redacted))
 		}
 		fmt.Fprintln(w)
 	}
@@ -126,11 +163,11 @@ func Markdown(w io.Writer, r analysis.Result) {
 	for _, f := range r.Findings {
 		loc := ""
 		if f.File != "" {
-			loc = fmt.Sprintf(" — `%s", f.File)
+			fileLine := f.File
 			if f.Line > 0 {
-				loc += fmt.Sprintf(":%d", f.Line)
+				fileLine += fmt.Sprintf(":%d", f.Line)
 			}
-			loc += "`"
+			loc = " — " + mdCode(fileLine)
 		}
 		fmt.Fprintf(w, "- **%s** `%s`%s: %s\n", strings.ToUpper(f.SeverityStr), f.RuleID, loc, esc(f.Message))
 	}
@@ -198,7 +235,7 @@ func ROPAMarkdown(w io.Writer, r analysis.Result, generated time.Time) {
 	if len(r.Unmapped) > 0 {
 		fmt.Fprint(w, "## Personal data without a declared purpose\n\n")
 		for _, u := range r.Unmapped {
-			fmt.Fprintf(w, "- `%s`\n", u)
+			fmt.Fprintf(w, "- %s\n", mdCode(u))
 		}
 		fmt.Fprintln(w)
 	}
