@@ -278,15 +278,18 @@ var (
 // tables (classes whose bases look persisted).
 func Python(data []byte) []model.Store {
 	ls := lines(data)
+	peeweeClasses := peeweeClassLines(ls)
 	var out []model.Store
 	for i := 0; i < len(ls); i++ {
 		m := pyClassRe.FindStringSubmatch(ls[i])
-		if m == nil || !persistedBases.MatchString(m[2]) {
+		if m == nil {
 			continue
 		}
-		base := strings.TrimSpace(m[2])
-		if base == "Model" || strings.Contains(base, "peewee.Model") {
+		if peeweeClasses[i] {
 			continue // Peewee models are handled by the Peewee extractor
+		}
+		if !persistedBases.MatchString(m[2]) {
+			continue
 		}
 		sqlModel := strings.Contains(m[2], "SQLModel")
 		if sqlModel && !strings.Contains(m[2], "table=True") {
@@ -338,24 +341,127 @@ func Python(data []byte) []model.Store {
 // ------------------------------------------------- Python: Peewee
 
 var (
-	peeweeClassRe = regexp.MustCompile(`^class\s+(\w+)\s*\(([^)]*)\s*\)\s*:`)
-	peeweeFieldRe = regexp.MustCompile(`^\s+(\w+)\s*=\s*(?:peewee\.)?(\w+)Field\s*\(`)
-	peeweeTableRe = regexp.MustCompile(`^\s+db_table\s*=\s*["']([^"']+)["']`)
+	peeweeClassRe          = regexp.MustCompile(`^class\s+(\w+)\s*\(([^)]*)\s*\)\s*:`)
+	peeweeFieldRe          = regexp.MustCompile(`^\s+(\w+)\s*=\s*(?:peewee\.)?(\w+)Field\s*\(`)
+	peeweeQualifiedFieldRe = regexp.MustCompile(`^\s+\w+\s*=\s*peewee\.\w+Field\s*\(`)
+	djangoQualifiedFieldRe = regexp.MustCompile(`^\s+\w+\s*=\s*models\.(\w+Field|ForeignKey|OneToOneField|ManyToManyField)\s*\(`)
+	peeweeModelImportRe    = regexp.MustCompile(`^from\s+peewee\b.*\bimport\b.*(?:\bModel\b|\*)`)
+	otherModelImportRe     = regexp.MustCompile(`^from\s+(?:django|sqlalchemy|flask_sqlalchemy|sqlmodel)\b.*\bimport\b.*\bModel\b`)
+	peeweeTableRe          = regexp.MustCompile(`^\s+(?:db_table|table_name)\s*=\s*["']([^"']+)["']`)
 )
 
-// Peewee parses Peewee ORM models: classes subclassing `Model` or
-// `peewee.Model`, with fields declared as peewee field instances and an
-// optional `Meta.db_table` for the table name.
-func Peewee(data []byte) []model.Store {
-	ls := lines(data)
-	var out []model.Store
-	for i := 0; i < len(ls); i++ {
-		m := peeweeClassRe.FindStringSubmatch(ls[i])
+// peeweeClassLines returns the line indexes of class declarations that the
+// Peewee extractor owns. A bare `Model` base is ambiguous (Peewee, Django and
+// SQLAlchemy can all be imported that way), so ownership is decided from the
+// class body and imports: `peewee.Model` and subclasses of a local Peewee
+// base (e.g. a shared `BaseModel`) are always Peewee, a bare `Model` with
+// Peewee fields is Peewee, and a bare `Model` with `Column(...)` or
+// `models.*Field(...)` fields stays with the Django/SQLAlchemy extractor so
+// its inventory is preserved instead of vanishing.
+func peeweeClassLines(ls []string) map[int]bool {
+	out := map[int]bool{}
+	known := map[string]bool{}
+	peeweeImport, otherImport := modelImports(ls)
+	for i, l := range ls {
+		m := pyClassRe.FindStringSubmatch(l)
 		if m == nil {
 			continue
 		}
-		base := strings.TrimSpace(m[2])
-		if base != "Model" && !strings.Contains(base, "peewee.Model") {
+		if isPeeweeClass(m[2], ls, i, known, peeweeImport, otherImport) {
+			out[i] = true
+			known[m[1]] = true
+		}
+	}
+	return out
+}
+
+func modelImports(ls []string) (peewee, other bool) {
+	for _, l := range ls {
+		if peeweeModelImportRe.MatchString(l) {
+			peewee = true
+		}
+		if otherModelImportRe.MatchString(l) {
+			other = true
+		}
+	}
+	return peewee, other
+}
+
+func isPeeweeClass(bases string, ls []string, start int, known map[string]bool, peeweeImport, otherImport bool) bool {
+	var tokens []string
+	for _, t := range strings.Split(bases, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			tokens = append(tokens, t)
+		}
+	}
+	for _, t := range tokens {
+		if t == "peewee.Model" || strings.Contains(t, "peewee.Model") || known[t] {
+			return true
+		}
+	}
+	for _, t := range tokens {
+		switch t {
+		case "models.Model", "db.Model", "SQLModel", "Document", "DeclarativeBase", "Base":
+			return false
+		}
+		if strings.Contains(t, "SQLModel") {
+			return false
+		}
+	}
+	hasPeewee, hasQualifiedPeewee, hasOther := classBodyFields(ls, start)
+	for _, t := range tokens {
+		if t == "Model" {
+			if hasOther {
+				return false
+			}
+			if hasQualifiedPeewee {
+				return true
+			}
+			if peeweeImport && !otherImport {
+				return true
+			}
+			if otherImport && !peeweeImport {
+				return false
+			}
+			return hasPeewee
+		}
+	}
+	// Subclass of a base defined elsewhere (or a fieldless bare-Model base
+	// that could not be classified above): qualified peewee fields are
+	// unambiguous evidence of Peewee ownership.
+	return hasQualifiedPeewee && !hasOther
+}
+
+func classBodyFields(ls []string, start int) (peewee, qualifiedPeewee, other bool) {
+	for j := start + 1; j < len(ls); j++ {
+		l := ls[j]
+		if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+			break
+		}
+		if peeweeFieldRe.MatchString(l) {
+			peewee = true
+		}
+		if peeweeQualifiedFieldRe.MatchString(l) {
+			qualifiedPeewee = true
+		}
+		if saColumnRe.MatchString(l) || djangoQualifiedFieldRe.MatchString(l) {
+			other = true
+		}
+	}
+	return peewee, qualifiedPeewee, other
+}
+
+// Peewee parses Peewee ORM models: classes subclassing `peewee.Model`, a
+// bare `Model` imported from Peewee, or a local Peewee base class, with
+// fields declared as peewee field instances and an optional
+// `Meta.table_name` (or legacy `Meta.db_table`) for the table name.
+func Peewee(data []byte) []model.Store {
+	ls := lines(data)
+	peeweeClasses := peeweeClassLines(ls)
+	var out []model.Store
+	for i := 0; i < len(ls); i++ {
+		m := peeweeClassRe.FindStringSubmatch(ls[i])
+		if m == nil || !peeweeClasses[i] {
 			continue
 		}
 		st := model.Store{Name: m[1], Kind: "peewee-model", Line: i + 1}

@@ -12,7 +12,7 @@ class Person(peewee.Model):
 
     class Meta:
         database = db
-        db_table = "people"
+        table_name = "people"
 
 
 class Helper:

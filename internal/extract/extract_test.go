@@ -123,6 +123,94 @@ class Employee(Model):
 	}
 }
 
+func TestBareModelPreservedForSQLAlchemyAndDjango(t *testing.T) {
+	combined := parserFor("models.py")
+	// SQLAlchemy: a bare Model base with Column fields must not be claimed
+	// (and dropped) by the Peewee extractor.
+	sa := "from app.db import Model\n\nclass Person(Model):\n    email = Column(String)\n    name = Column(String)\n"
+	one(t, Python([]byte(sa)), "Person", "email,name")
+	if got := Peewee([]byte(sa)); len(got) != 0 {
+		t.Errorf("SQLAlchemy bare-Model class must not yield a peewee store: %+v", got)
+	}
+	if got := combined([]byte(sa)); len(got) != 1 || got[0].Kind == "peewee-model" {
+		t.Errorf("combined scan must preserve the SQLAlchemy store exactly once: %+v", got)
+	}
+	// Django: a bare Model base imported from Django, with qualified
+	// django fields, must likewise stay with the Python extractor.
+	dj := "from django.db import models\nfrom django.db.models import Model\n\nclass Patient(Model):\n    name = models.CharField(max_length=100)\n    email = models.CharField(max_length=200)\n\n    class Meta:\n        db_table = \"patients\"\n"
+	one(t, Python([]byte(dj)), "patients", "name,email")
+	if got := Peewee([]byte(dj)); len(got) != 0 {
+		t.Errorf("Django bare-Model class must not yield a peewee store: %+v", got)
+	}
+	if got := combined([]byte(dj)); len(got) != 1 || got[0].Kind == "peewee-model" {
+		t.Errorf("combined scan must preserve the Django store exactly once: %+v", got)
+	}
+}
+
+func TestPeeweeTableNameAndLocalBaseSubclass(t *testing.T) {
+	src := `import peewee
+
+db = peewee.SqliteDatabase("app.db")
+
+
+class BaseModel(peewee.Model):
+    class Meta:
+        database = db
+
+
+class Person(BaseModel):
+    email = peewee.TextField()
+    full_name = peewee.CharField()
+
+    class Meta:
+        table_name = "people"
+
+
+class Legacy(BaseModel):
+    code = peewee.CharField()
+
+    class Meta:
+        db_table = "legacy"
+
+
+class Bare(BaseModel):
+    nickname = TextField()
+
+
+class Direct(peewee.Model):
+    email = peewee.TextField()
+
+    class Meta:
+        table_name = "directs"
+`
+	got := Peewee([]byte(src))
+	one(t, got, "people", "email,full_name")
+	one(t, got, "legacy", "code")
+	one(t, got, "Bare", "nickname")
+	one(t, got, "directs", "email")
+	if len(got) != 4 {
+		t.Errorf("fieldless BaseModel must not emit and subclasses must emit once each: %+v", got)
+	}
+	// The Python extractor must apply the same classification, or a bare
+	// TextField() subclass would be double-reported as a Django model.
+	if got := Python([]byte(src)); len(got) != 0 {
+		t.Errorf("peewee subclasses must be excluded from Python: %+v", got)
+	}
+	if got := parserFor("models.py")([]byte(src)); len(got) != 4 {
+		t.Errorf("combined scan must not duplicate peewee stores: %+v", got)
+	}
+	// A bare-Model Peewee base imported from peewee is tracked too.
+	src2 := "from peewee import Model\n\n\nclass BaseModel(Model):\n    class Meta:\n        database = db\n\n\nclass Person(BaseModel):\n    email = peewee.TextField()\n"
+	one(t, Peewee([]byte(src2)), "Person", "email")
+	// And a subclass of an unclassified bare-Model base is recognised from
+	// its qualified peewee fields.
+	src3 := "class BaseModel(Model):\n    pass\n\n\nclass Person(BaseModel):\n    email = peewee.TextField()\n"
+	one(t, Peewee([]byte(src3)), "Person", "email")
+	if got := Python([]byte(src3)); len(got) != 0 {
+		t.Errorf("peewee subclass must be excluded from Python: %+v", got)
+	}
+}
+
 func TestJSTypeORMAndMongoose(t *testing.T) {
 	src := `@Entity("students")
 export class Student {
