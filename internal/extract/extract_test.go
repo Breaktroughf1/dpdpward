@@ -282,6 +282,40 @@ func TestPeeweeTableOverrideKeepsModelContext(t *testing.T) {
 	if e := classify.Field(got[0], got[0].Fields[0]); e == nil || e.Store != "tbl_c7" {
 		t.Errorf("a bare name on a Customer model must still classify as personal data: %+v", e)
 	}
+	// The reverse case: a neutral class name over a person-like physical
+	// table keeps the table-name evidence for classification.
+	rev := "import peewee\n\nclass Record(peewee.Model):\n    name = peewee.CharField()\n\n    class Meta:\n        db_table = \"customers\"\n"
+	gotRev := Peewee([]byte(rev))
+	one(t, gotRev, "customers", "name")
+	if len(gotRev) != 1 || gotRev[0].Context() != "Record" {
+		t.Fatalf("neutral class name must keep the model context: %+v", gotRev)
+	}
+	if e := classify.Field(gotRev[0], gotRev[0].Fields[0]); e == nil || e.Category != "identity.name" {
+		t.Errorf("a bare name on a customers table must still classify as personal data: %+v", e)
+	}
+}
+
+func TestPeeweeClassScopeConditionalFields(t *testing.T) {
+	// Assignments in class-scope blocks (if/try/for) bind attributes on the
+	// model, while method and nested-class locals do not.
+	src := `import peewee
+
+class Person(peewee.Model):
+    email = peewee.TextField()
+    if True:
+        nickname = peewee.CharField()
+
+    def export(self):
+        password = peewee.TextField()
+
+    class Inner:
+        secret = peewee.TextField()
+`
+	got := Peewee([]byte(src))
+	one(t, got, "Person", "email,nickname")
+	if len(got) != 1 {
+		t.Errorf("class-scope blocks must not open a local scope: %+v", got)
+	}
 }
 
 func TestDjangoWildcardImportStaysWithPython(t *testing.T) {

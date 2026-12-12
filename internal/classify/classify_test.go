@@ -27,6 +27,11 @@ func TestTokens(t *testing.T) {
 func TestField(t *testing.T) {
 	users := model.Store{Name: "users"}
 	products := model.Store{Name: "products"}
+	// ORM stores whose physical table name and class name differ: either
+	// side may be the person-like evidence.
+	recordOnCustomers := model.Store{Name: "customers", Model: "Record"}
+	customerOnTbl := model.Store{Name: "tbl_c7", Model: "Customer"}
+	productOnProducts := model.Store{Name: "products", Model: "Product"}
 	cases := []struct {
 		store model.Store
 		field string
@@ -48,6 +53,9 @@ func TestField(t *testing.T) {
 		{users, "mobile_no", "", "contact.phone"},
 		{users, "name", "", "identity.name"},
 		{products, "name", "", ""},
+		{recordOnCustomers, "name", "", "identity.name"},
+		{customerOnTbl, "name", "", "identity.name"},
+		{productOnProducts, "name", "", ""},
 		{products, "first_name", "", "identity.name"},
 		{users, "dob", "", "identity.dob"},
 		{users, "page_count", "", ""},

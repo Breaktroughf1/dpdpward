@@ -132,7 +132,7 @@ func Field(s model.Store, f model.Field) *model.Element {
 		set[t] = true
 	}
 	for _, r := range rules {
-		if r.personOnly && !(personStore.MatchString(s.Context()) && len(toks) == 1) {
+		if r.personOnly && !(len(toks) == 1 && (personStore.MatchString(s.Name) || personStore.MatchString(s.Context()))) {
 			continue
 		}
 		hit, why := match(r, set, joined)

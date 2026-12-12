@@ -350,6 +350,7 @@ var (
 	peeweeTableRe          = regexp.MustCompile(`^\s+(?:db_table|table_name)\s*=\s*["']([^"']+)["']`)
 	peeweeMetaRe           = regexp.MustCompile(`^\s*class\s+Meta\b`)
 	pyCommentRe            = regexp.MustCompile(`^\s*#`)
+	pyScopeRe              = regexp.MustCompile(`^\s*(?:(?:async\s+)?def|class)\s+\w+`)
 )
 
 // isPythonComment reports whether a line holds only a comment, which carries
@@ -456,7 +457,30 @@ func isPeeweeClass(bases string, ls []string, start int, known map[string]bool, 
 }
 
 func classBodyFields(ls []string, start int) (peewee, qualifiedPeewee, other bool) {
+	for j := range classScope(ls, start) {
+		l := ls[j]
+		if peeweeFieldRe.MatchString(l) {
+			peewee = true
+		}
+		if peeweeQualifiedFieldRe.MatchString(l) {
+			qualifiedPeewee = true
+		}
+		if saColumnRe.MatchString(l) || djangoQualifiedFieldRe.MatchString(l) {
+			other = true
+		}
+	}
+	return peewee, qualifiedPeewee, other
+}
+
+// classScope returns the line indexes that bind names in the class scope of
+// the Python class starting at line start: the class body and blocks nested
+// in it (if/try/for/with), but not methods, nested classes or Meta bodies,
+// whose assignments are locals rather than model fields.
+func classScope(ls []string, start int) map[int]bool {
+	out := map[int]bool{}
 	bodyIndent := -1
+	metaIndent := -1
+	localIndent := -1
 	for j := start + 1; j < len(ls); j++ {
 		l := ls[j]
 		if strings.TrimSpace(l) != "" && indentWidth(l) == 0 {
@@ -469,20 +493,30 @@ func classBodyFields(ls []string, start int) (peewee, qualifiedPeewee, other boo
 		if bodyIndent < 0 {
 			bodyIndent = ind
 		}
-		if ind != bodyIndent {
-			continue // method-local or nested-class assignment, not a model field
+		if ind <= bodyIndent {
+			localIndent = -1
+			if peeweeMetaRe.MatchString(l) {
+				metaIndent = ind
+			} else {
+				metaIndent = -1
+			}
+		} else if metaIndent >= 0 {
+			continue
+		} else if localIndent >= 0 && ind <= localIndent {
+			localIndent = -1 // dedented back to the enclosing class-scope block
 		}
-		if peeweeFieldRe.MatchString(l) {
-			peewee = true
+		if metaIndent >= 0 {
+			continue
 		}
-		if peeweeQualifiedFieldRe.MatchString(l) {
-			qualifiedPeewee = true
+		if localIndent < 0 && pyScopeRe.MatchString(l) {
+			localIndent = ind
+			continue
 		}
-		if saColumnRe.MatchString(l) || djangoQualifiedFieldRe.MatchString(l) {
-			other = true
+		if localIndent < 0 {
+			out[j] = true
 		}
 	}
-	return peewee, qualifiedPeewee, other
+	return out
 }
 
 // Peewee parses Peewee ORM models: classes subclassing `peewee.Model`, a
@@ -499,6 +533,7 @@ func Peewee(data []byte) []model.Store {
 			continue
 		}
 		st := model.Store{Name: m[1], Kind: "peewee-model", Line: i + 1}
+		scope := classScope(ls, i)
 		bodyIndent := -1
 		metaIndent := -1
 		metaBodyIndent := -1
@@ -539,7 +574,7 @@ func Peewee(data []byte) []model.Store {
 					}
 				}
 			}
-			if ind == bodyIndent {
+			if scope[j] {
 				if fm := peeweeFieldRe.FindStringSubmatch(l); fm != nil {
 					st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: fm[2], Line: j + 1})
 				}
