@@ -2,6 +2,8 @@ package classify
 
 import (
 	"math/rand"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -111,6 +113,27 @@ func genGSTIN(r *rand.Rand) string {
 	}
 	first := "27" + pick(3, letters) + "P" + pick(1, letters) + pick(4, "0123456789") + pick(1, letters) + "1Z"
 	return first + string(GSTINCheck(first))
+}
+
+func TestValuesSkipsSymlinks(t *testing.T) {
+	r := rand.New(rand.NewSource(11))
+	a := genAadhaar(r)
+	outside := t.TempDir()
+	target := filepath.Join(outside, "seed.txt")
+	if err := os.WriteFile(target, []byte("aadhaar: "+a+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(root, "link.txt")); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	hits, err := Values(root, nil, func(string, []string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Errorf("a symlink must not be read: %+v", hits)
+	}
 }
 
 func TestChecksums(t *testing.T) {

@@ -46,7 +46,7 @@ func Parse(root string, skip func(rel string) bool) ([]*Block, error) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(p, ".tf") || skip(rel) {
+		if !d.Type().IsRegular() || !strings.HasSuffix(p, ".tf") || skip(rel) {
 			return nil
 		}
 		data, err := os.ReadFile(p)

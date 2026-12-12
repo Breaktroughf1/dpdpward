@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -177,6 +178,51 @@ func TestIdentifierValues(t *testing.T) {
 	}
 	if _, out := dw(t, "scan", "--dir", dir, "--format", "json", "--no-values"); strings.Contains(out, `"DP007"`) {
 		t.Error("--no-values must skip value scanning")
+	}
+}
+
+func TestStagedScan(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	staged := filepath.Join(dir, "schema.sql")
+	if err := os.WriteFile(staged, []byte("CREATE TABLE customers (email text);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "schema.sql")
+	// Untracked files, and edits not staged, must not reach the commit gate.
+	if err := os.WriteFile(filepath.Join(dir, "untracked.sql"), []byte("CREATE TABLE leaks (aadhaar_number text);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("CREATE TABLE notices (phone text);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, out := dw(t, "scan", "--dir", dir, "--staged", "--format", "json")
+	if !strings.Contains(out, `"customers"`) || strings.Contains(out, `"leaks"`) || strings.Contains(out, `"notices"`) {
+		t.Errorf("--staged must scan the index only:\n%s", out)
+	}
+	// A subdirectory whose name starts with whitespace must root the scan at
+	// that exact path, not at a trimmed variant of it.
+	sub := filepath.Join(dir, " nested")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "schema.sql"), []byte("CREATE TABLE nestedcustomers (email text);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", " nested/schema.sql")
+	_, out = dw(t, "scan", "--dir", sub, "--staged", "--format", "json")
+	if !strings.Contains(out, `"nestedcustomers"`) {
+		t.Errorf("--staged must preserve leading whitespace in the git prefix:\n%s", out)
 	}
 }
 
