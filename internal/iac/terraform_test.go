@@ -68,8 +68,12 @@ EOF
 func TestParseSkipsSymlinks(t *testing.T) {
 	outside := t.TempDir()
 	target := filepath.Join(outside, "main.tf")
-	if err := os.WriteFile(target, []byte(`resource "aws_db_instance" "outside" {}`), 0o644); err != nil {
+	src := "resource \"aws_db_instance\" \"outside\" {\n}\n"
+	if err := os.WriteFile(target, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if blocks := ParseFile("main.tf", src); len(blocks) != 1 {
+		t.Fatalf("fixture must parse directly to one block, got %+v", blocks)
 	}
 	root := t.TempDir()
 	if err := os.Symlink(target, filepath.Join(root, "link.tf")); err != nil {

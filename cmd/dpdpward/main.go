@@ -189,13 +189,28 @@ func stagedTree(dir string) (string, func(), error) {
 		return "", nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(tmp) }
+	// checkout-index writes paths relative to the repository root, so a
+	// scan of a subdirectory must root at tmp/<prefix>, not tmp itself.
+	pfxOut, err := exec.Command("git", "-C", dir, "rev-parse", "--show-prefix").CombinedOutput()
+	if err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("git rev-parse --show-prefix in %s: %v: %s", dir, err, strings.TrimSpace(string(pfxOut)))
+	}
 	prefix := filepath.ToSlash(tmp) + "/"
-	cmd := exec.Command("git", "-C", dir, "checkout-index", "-a", "--prefix="+prefix)
+	cmd := exec.Command("git", "-C", dir, "checkout-index", "-a", "--ignore-skip-worktree-bits", "--prefix="+prefix)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		cleanup()
 		return "", nil, fmt.Errorf("git checkout-index in %s: %v: %s", dir, err, strings.TrimSpace(string(out)))
 	}
-	return tmp, cleanup, nil
+	root := tmp
+	if sub := strings.TrimSpace(string(pfxOut)); sub != "" {
+		root = filepath.Join(tmp, filepath.FromSlash(sub))
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
+	return root, cleanup, nil
 }
 
 func scan(f *flags) (analysis.Result, error) {
