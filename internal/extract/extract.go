@@ -349,7 +349,12 @@ var (
 	otherModelImportRe     = regexp.MustCompile(`^from\s+(?:django|sqlalchemy|flask_sqlalchemy|sqlmodel)\b.*\bimport\b.*(?:\bModel\b|\*)`)
 	peeweeTableRe          = regexp.MustCompile(`^\s+(?:db_table|table_name)\s*=\s*["']([^"']+)["']`)
 	peeweeMetaRe           = regexp.MustCompile(`^\s*class\s+Meta\b`)
+	pyCommentRe            = regexp.MustCompile(`^\s*#`)
 )
+
+// isPythonComment reports whether a line holds only a comment, which carries
+// no indentation meaning for the class body.
+func isPythonComment(l string) bool { return pyCommentRe.MatchString(l) }
 
 // indentWidth returns the visual width of a line's leading whitespace so
 // nested blocks (methods, Meta) can be told apart from the class body.
@@ -457,7 +462,7 @@ func classBodyFields(ls []string, start int) (peewee, qualifiedPeewee, other boo
 		if strings.TrimSpace(l) != "" && indentWidth(l) == 0 {
 			break
 		}
-		if strings.TrimSpace(l) == "" {
+		if strings.TrimSpace(l) == "" || isPythonComment(l) {
 			continue
 		}
 		ind := indentWidth(l)
@@ -495,34 +500,56 @@ func Peewee(data []byte) []model.Store {
 		}
 		st := model.Store{Name: m[1], Kind: "peewee-model", Line: i + 1}
 		bodyIndent := -1
-		inMeta := false
+		metaIndent := -1
+		metaBodyIndent := -1
 		for j := i + 1; j < len(ls); j++ {
 			l := ls[j]
 			if strings.TrimSpace(l) != "" && indentWidth(l) == 0 {
 				i = j - 1
 				break
 			}
-			if strings.TrimSpace(l) != "" {
-				ind := indentWidth(l)
-				if bodyIndent < 0 {
-					bodyIndent = ind
+			if strings.TrimSpace(l) == "" || isPythonComment(l) {
+				if j == len(ls)-1 {
+					i = j
 				}
-				if ind <= bodyIndent {
-					inMeta = peeweeMetaRe.MatchString(l)
-				} else if inMeta {
+				continue
+			}
+			ind := indentWidth(l)
+			if bodyIndent < 0 {
+				bodyIndent = ind
+			}
+			if ind <= bodyIndent {
+				// A model-level statement: only `class Meta` opens the
+				// metadata block, and anything else closes it.
+				if peeweeMetaRe.MatchString(l) {
+					metaIndent = ind
+					metaBodyIndent = -1
+				} else {
+					metaIndent = -1
+				}
+			} else if metaIndent >= 0 {
+				// Only assignments directly in the Meta class body count: a
+				// nested method or class must not rename the store.
+				if metaBodyIndent < 0 {
+					metaBodyIndent = ind
+				}
+				if ind == metaBodyIndent {
 					if tm := peeweeTableRe.FindStringSubmatch(l); tm != nil {
 						st.Name = tm[1]
 					}
 				}
-				if ind == bodyIndent {
-					if fm := peeweeFieldRe.FindStringSubmatch(l); fm != nil {
-						st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: fm[2], Line: j + 1})
-					}
+			}
+			if ind == bodyIndent {
+				if fm := peeweeFieldRe.FindStringSubmatch(l); fm != nil {
+					st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: fm[2], Line: j + 1})
 				}
 			}
 			if j == len(ls)-1 {
 				i = j
 			}
+		}
+		if st.Name != m[1] {
+			st.Model = m[1]
 		}
 		if len(st.Fields) > 0 {
 			out = append(out, st)

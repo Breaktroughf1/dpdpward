@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Breaktroughf1/dpdpward/internal/classify"
 	"github.com/Breaktroughf1/dpdpward/internal/model"
 )
 
@@ -229,6 +230,57 @@ class Person(peewee.Model):
 	one(t, got, "people", "email")
 	if len(got) != 1 {
 		t.Errorf("method-local assignments must not add fields or rename the store: %+v", got)
+	}
+}
+
+func TestPeeweeCommentIndentation(t *testing.T) {
+	// An over-indented comment must not set the class body indentation, or
+	// the real fields look like nested statements and the model is dropped.
+	src := `import peewee
+
+class Person(peewee.Model):
+        # Contact fields
+    email = peewee.TextField()
+    class Meta:
+            # physical name
+        table_name = "people"
+`
+	got := Peewee([]byte(src))
+	one(t, got, "people", "email")
+	if len(got) != 1 || got[0].Model != "Person" {
+		t.Errorf("comment-only lines must not change scope tracking: %+v", got)
+	}
+}
+
+func TestPeeweeMetaReadsOnlyMetaBody(t *testing.T) {
+	// A method inside Meta must not rename the store.
+	src := `import peewee
+
+class Person(peewee.Model):
+    email = peewee.TextField()
+
+    class Meta:
+        database = db
+
+        def helper(self):
+            table_name = "wrong"
+`
+	got := Peewee([]byte(src))
+	one(t, got, "Person", "email")
+	if len(got) != 1 || got[0].Model != "" {
+		t.Errorf("nested Meta scope must not rename the store: %+v", got)
+	}
+}
+
+func TestPeeweeTableOverrideKeepsModelContext(t *testing.T) {
+	src := "import peewee\n\nclass Customer(peewee.Model):\n    name = peewee.CharField()\n\n    class Meta:\n        table_name = \"tbl_c7\"\n"
+	got := Peewee([]byte(src))
+	one(t, got, "tbl_c7", "name")
+	if len(got) != 1 || got[0].Model != "Customer" || got[0].Context() != "Customer" {
+		t.Fatalf("table override must preserve the model context: %+v", got)
+	}
+	if e := classify.Field(got[0], got[0].Fields[0]); e == nil || e.Store != "tbl_c7" {
+		t.Errorf("a bare name on a Customer model must still classify as personal data: %+v", e)
 	}
 }
 
