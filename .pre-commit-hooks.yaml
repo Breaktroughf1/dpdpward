@@ -1,0 +1,7 @@
+- id: dpdpward
+  name: dpdpward
+  description: Scan code for personal data under India's DPDP Act
+  entry: dpdpward scan
+  language: golang
+  pass_filenames: false
+  always_run: true

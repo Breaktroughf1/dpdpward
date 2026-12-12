@@ -85,6 +85,20 @@ steps:
       baseline: .github/dpdpward-baseline.json
 ```
 
+## pre-commit
+
+Add `.pre-commit-config.yaml` to your repository and run `pre-commit install`:
+
+```yaml
+repos:
+  - repo: https://github.com/Breaktroughf1/dpdpward
+    rev: v0.1.0
+    hooks:
+      - id: dpdpward
+```
+
+The hook runs `dpdpward scan` over the whole repository on every commit. pre-commit builds the binary from source once when it installs the hook environment (`language: golang`); the scan itself reads files only, needs no token and makes no network calls. Run `dpdpward init` first and commit the resulting `dpdpward.yaml`, so the scan is checked against declared purposes. Add `args: [--fail-on, high]` to the hook in your config to fail the commit on findings at that severity or above.
+
 ## How it stays honest
 
 - **Fails safe.** A Rule 6 safeguard is reported **PASS** only with attested evidence that exists. Terraform settings alone make it **PARTIAL**. Anything undecided is **UNKNOWN**, never met.
