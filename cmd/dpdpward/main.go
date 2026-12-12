@@ -203,7 +203,7 @@ func stagedTree(dir string) (string, func(), error) {
 		return "", nil, fmt.Errorf("git checkout-index in %s: %v: %s", dir, err, strings.TrimSpace(string(out)))
 	}
 	root := tmp
-	if sub := strings.TrimSpace(string(pfxOut)); sub != "" {
+	if sub := strings.TrimSuffix(string(pfxOut), "\n"); sub != "" {
 		root = filepath.Join(tmp, filepath.FromSlash(sub))
 		if err := os.MkdirAll(root, 0o755); err != nil {
 			cleanup()

@@ -210,6 +210,20 @@ func TestStagedScan(t *testing.T) {
 	if !strings.Contains(out, `"customers"`) || strings.Contains(out, `"leaks"`) || strings.Contains(out, `"notices"`) {
 		t.Errorf("--staged must scan the index only:\n%s", out)
 	}
+	// A subdirectory whose name starts with whitespace must root the scan at
+	// that exact path, not at a trimmed variant of it.
+	sub := filepath.Join(dir, " nested")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "schema.sql"), []byte("CREATE TABLE nestedcustomers (email text);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", " nested/schema.sql")
+	_, out = dw(t, "scan", "--dir", sub, "--staged", "--format", "json")
+	if !strings.Contains(out, `"nestedcustomers"`) {
+		t.Errorf("--staged must preserve leading whitespace in the git prefix:\n%s", out)
+	}
 }
 
 func TestDemoAndHTML(t *testing.T) {
