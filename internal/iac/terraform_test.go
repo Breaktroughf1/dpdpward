@@ -1,6 +1,10 @@
 package iac
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 const tf = `
 resource "aws_db_instance" "main" {
@@ -60,6 +64,25 @@ resource "aws_dynamodb_table" "sessions" {
 EOF
 }
 `
+
+func TestParseSkipsSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	target := filepath.Join(outside, "main.tf")
+	if err := os.WriteFile(target, []byte(`resource "aws_db_instance" "outside" {}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(root, "link.tf")); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	blocks, err := Parse(root, func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 0 {
+		t.Errorf("a symlink must not be parsed: %+v", blocks)
+	}
+}
 
 func TestEvaluate(t *testing.T) {
 	checks := Evaluate(ParseFile("main.tf", tf))

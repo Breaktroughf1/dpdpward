@@ -92,12 +92,12 @@ Add `.pre-commit-config.yaml` to your repository and run `pre-commit install`:
 ```yaml
 repos:
   - repo: https://github.com/Breaktroughf1/dpdpward
-    rev: v0.1.0
+    rev: main   # pin a release tag once one contains .pre-commit-hooks.yaml
     hooks:
       - id: dpdpward
 ```
 
-The hook runs `dpdpward scan` over the whole repository on every commit. pre-commit builds the binary from source once when it installs the hook environment (`language: golang`); the scan itself reads files only, needs no token and makes no network calls. Run `dpdpward init` first and commit the resulting `dpdpward.yaml`, so the scan is checked against declared purposes. Add `args: [--fail-on, high]` to the hook in your config to fail the commit on findings at that severity or above.
+The hook runs `dpdpward scan --staged` on every commit: it scans a snapshot of the staged repository, so untracked and ignored files left on disk cannot block a commit that does not include them. pre-commit builds the binary from source once when it installs the hook environment (`language: golang`); the scan itself reads files only, needs no token and makes no network calls. Run `dpdpward init` first and commit the resulting `dpdpward.yaml`, so the scan is checked against declared purposes. Add `args: [--fail-on, high]` to the hook in your config to fail the commit on findings at that severity or above.
 
 ## How it stays honest
 

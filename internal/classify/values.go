@@ -119,6 +119,9 @@ func Values(root string, exclude []string, matchExcluded func(string, []string) 
 			}
 			return nil
 		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		ext := strings.ToLower(filepath.Ext(rel))
 		if !textExt[ext] && !strings.HasPrefix(filepath.Base(rel), ".env") {
 			return nil

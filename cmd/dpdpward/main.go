@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
@@ -43,7 +44,7 @@ func init() {
 const usage = `dpdpward — map personal data in code for India's DPDP Act
 
 Usage:
-  dpdpward scan      [--dir .] [--config dpdpward.yaml] [--format md|html|json|sarif|csv] [--fail-on SEV] [--baseline FILE]
+  dpdpward scan      [--dir .] [--staged] [--config dpdpward.yaml] [--format md|html|json|sarif|csv] [--fail-on SEV] [--baseline FILE]
   dpdpward init      [--dir .]                       write a starter dpdpward.yaml from the scan
   dpdpward ropa      [--dir .] [--format md|csv|json] Record of Processing Activities
   dpdpward evidence  [--dir .] [-o evidence.json] [--check]   Rule 6 safeguards evidence
@@ -77,6 +78,7 @@ type flags struct {
 	aware               string
 	check               bool
 	noValues            bool
+	staged              bool
 	exclude             multi
 }
 
@@ -96,6 +98,7 @@ func newFlags(name string) *flags {
 	f.fs.StringVar(&f.aware, "aware", "", "breach: when the organisation became aware (RFC 3339, or 'now')")
 	f.fs.BoolVar(&f.check, "check", false, "evidence: exit 1 unless every Rule 6 safeguard is attested with evidence (status pass)")
 	f.fs.BoolVar(&f.noValues, "no-values", false, "skip scanning files for identifier values")
+	f.fs.BoolVar(&f.staged, "staged", false, "scan the staged snapshot (git index) instead of the working tree")
 	f.fs.Var(&f.exclude, "exclude", "glob to exclude, e.g. \"test/**\" (repeatable; adds to dpdpward.yaml's exclude)")
 	return f
 }
@@ -177,8 +180,35 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	return 2, nil
 }
 
+// stagedTree exports the git index under dir into a temporary directory, so a
+// scan sees exactly what a commit would contain: tracked files as staged, with
+// no untracked or ignored files left on disk by pre-commit.
+func stagedTree(dir string) (string, func(), error) {
+	tmp, err := os.MkdirTemp("", "dpdpward-staged-")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+	prefix := filepath.ToSlash(tmp) + "/"
+	cmd := exec.Command("git", "-C", dir, "checkout-index", "-a", "--prefix="+prefix)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("git checkout-index in %s: %v: %s", dir, err, strings.TrimSpace(string(out)))
+	}
+	return tmp, cleanup, nil
+}
+
 func scan(f *flags) (analysis.Result, error) {
 	root := f.dir
+	if f.staged {
+		var cleanup func()
+		var err error
+		root, cleanup, err = stagedTree(f.dir)
+		if err != nil {
+			return analysis.Result{}, err
+		}
+		defer cleanup()
+	}
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {
 		return analysis.Result{}, fmt.Errorf("--dir %s is not a directory", root)
 	}
