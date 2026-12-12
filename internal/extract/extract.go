@@ -346,9 +346,27 @@ var (
 	peeweeQualifiedFieldRe = regexp.MustCompile(`^\s+\w+\s*=\s*peewee\.\w+Field\s*\(`)
 	djangoQualifiedFieldRe = regexp.MustCompile(`^\s+\w+\s*=\s*models\.(\w+Field|ForeignKey|OneToOneField|ManyToManyField)\s*\(`)
 	peeweeModelImportRe    = regexp.MustCompile(`^from\s+peewee\b.*\bimport\b.*(?:\bModel\b|\*)`)
-	otherModelImportRe     = regexp.MustCompile(`^from\s+(?:django|sqlalchemy|flask_sqlalchemy|sqlmodel)\b.*\bimport\b.*\bModel\b`)
+	otherModelImportRe     = regexp.MustCompile(`^from\s+(?:django|sqlalchemy|flask_sqlalchemy|sqlmodel)\b.*\bimport\b.*(?:\bModel\b|\*)`)
 	peeweeTableRe          = regexp.MustCompile(`^\s+(?:db_table|table_name)\s*=\s*["']([^"']+)["']`)
+	peeweeMetaRe           = regexp.MustCompile(`^\s*class\s+Meta\b`)
 )
+
+// indentWidth returns the visual width of a line's leading whitespace so
+// nested blocks (methods, Meta) can be told apart from the class body.
+func indentWidth(l string) int {
+	n := 0
+	for _, r := range l {
+		switch r {
+		case ' ':
+			n++
+		case '\t':
+			n += 4
+		default:
+			return n
+		}
+	}
+	return n
+}
 
 // peeweeClassLines returns the line indexes of class declarations that the
 // Peewee extractor owns. A bare `Model` base is ambiguous (Peewee, Django and
@@ -433,10 +451,21 @@ func isPeeweeClass(bases string, ls []string, start int, known map[string]bool, 
 }
 
 func classBodyFields(ls []string, start int) (peewee, qualifiedPeewee, other bool) {
+	bodyIndent := -1
 	for j := start + 1; j < len(ls); j++ {
 		l := ls[j]
-		if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+		if strings.TrimSpace(l) != "" && indentWidth(l) == 0 {
 			break
+		}
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		ind := indentWidth(l)
+		if bodyIndent < 0 {
+			bodyIndent = ind
+		}
+		if ind != bodyIndent {
+			continue // method-local or nested-class assignment, not a model field
 		}
 		if peeweeFieldRe.MatchString(l) {
 			peewee = true
@@ -465,18 +494,31 @@ func Peewee(data []byte) []model.Store {
 			continue
 		}
 		st := model.Store{Name: m[1], Kind: "peewee-model", Line: i + 1}
+		bodyIndent := -1
+		inMeta := false
 		for j := i + 1; j < len(ls); j++ {
 			l := ls[j]
-			if strings.TrimSpace(l) != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+			if strings.TrimSpace(l) != "" && indentWidth(l) == 0 {
 				i = j - 1
 				break
 			}
-			if tm := peeweeTableRe.FindStringSubmatch(l); tm != nil {
-				st.Name = tm[1]
-				continue
-			}
-			if fm := peeweeFieldRe.FindStringSubmatch(l); fm != nil {
-				st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: fm[2], Line: j + 1})
+			if strings.TrimSpace(l) != "" {
+				ind := indentWidth(l)
+				if bodyIndent < 0 {
+					bodyIndent = ind
+				}
+				if ind <= bodyIndent {
+					inMeta = peeweeMetaRe.MatchString(l)
+				} else if inMeta {
+					if tm := peeweeTableRe.FindStringSubmatch(l); tm != nil {
+						st.Name = tm[1]
+					}
+				}
+				if ind == bodyIndent {
+					if fm := peeweeFieldRe.FindStringSubmatch(l); fm != nil {
+						st.Fields = append(st.Fields, model.Field{Name: fm[1], Type: fm[2], Line: j + 1})
+					}
+				}
 			}
 			if j == len(ls)-1 {
 				i = j

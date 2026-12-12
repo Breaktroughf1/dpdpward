@@ -211,6 +211,44 @@ class Direct(peewee.Model):
 	}
 }
 
+func TestPeeweeIgnoresMethodLocals(t *testing.T) {
+	src := `import peewee
+
+class Person(peewee.Model):
+    email = peewee.TextField()
+
+    class Meta:
+        table_name = "people"
+
+    def export(self):
+        password = peewee.TextField()
+        table_name = "export"
+        return password
+`
+	got := Peewee([]byte(src))
+	one(t, got, "people", "email")
+	if len(got) != 1 {
+		t.Errorf("method-local assignments must not add fields or rename the store: %+v", got)
+	}
+}
+
+func TestDjangoWildcardImportStaysWithPython(t *testing.T) {
+	src := "from django.db.models import *\n\nclass Patient(Model):\n    email = CharField(max_length=100)\n    patient = ForeignKey('self', on_delete=CASCADE)\n\n    class Meta:\n        db_table = \"patients\"\n"
+	one(t, Python([]byte(src)), "patients", "email,patient")
+	if got := Peewee([]byte(src)); len(got) != 0 {
+		t.Errorf("Django wildcard import must not be claimed by Peewee: %+v", got)
+	}
+	if got := parserFor("models.py")([]byte(src)); len(got) != 1 || got[0].Kind == "peewee-model" {
+		t.Errorf("combined scan must preserve the Django store exactly once: %+v", got)
+	}
+	// Peewee wildcard imports must still be recognised as Peewee.
+	pw := "from peewee import *\n\nclass Person(Model):\n    email = TextField()\n"
+	one(t, Peewee([]byte(pw)), "Person", "email")
+	if got := Python([]byte(pw)); len(got) != 0 {
+		t.Errorf("peewee wildcard import must not leak into Python: %+v", got)
+	}
+}
+
 func TestJSTypeORMAndMongoose(t *testing.T) {
 	src := `@Entity("students")
 export class Student {
